@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useApi, useDebouncedValue } from '../lib/hooks';
+import { useApi, useDebouncedValue, useFocusTrap } from '../lib/hooks';
 import { riskHex, riskLabel } from '../lib/format';
 import { GradeBadge } from './ui';
 
@@ -152,6 +152,7 @@ function SearchPalette({ open, onClose }: { open: boolean; onClose: () => void }
   );
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const paletteRef = useFocusTrap<HTMLDivElement>(open);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -178,6 +179,8 @@ function SearchPalette({ open, onClose }: { open: boolean; onClose: () => void }
     <div className="fixed inset-0 z-[90] flex items-start justify-center px-4 pt-[12vh] sm:pt-[16vh]">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm animate-fade" onClick={onClose} />
       <div
+        ref={paletteRef}
+        tabIndex={-1}
         className="relative w-full max-w-xl overflow-hidden rounded-xl border border-white/10 bg-[#0a1320] shadow-2xl shadow-black/70 animate-rise"
         role="dialog"
         aria-modal="true"
@@ -286,6 +289,7 @@ export function Layout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
+  const mobileNavRef = useFocusTrap<HTMLDivElement>(mobileOpen);
   const stats = useApi(() => api.stats(7), [location.pathname]);
   const health = useApi(() => api.health(), []);
 
@@ -459,6 +463,8 @@ export function Layout() {
             onClick={() => setMobileOpen(false)}
           />
           <div
+            ref={mobileNavRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label="Mobile navigation"
