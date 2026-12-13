@@ -115,13 +115,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         aria-live="polite"
         aria-atomic="false"
         className="pointer-events-none fixed bottom-4 right-4 z-[100] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2"
-        >
+      >
         {toasts.map((t) => (
           <div
             key={t.id}
             role={t.kind === 'error' ? 'alert' : undefined}
             className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-white/10 bg-[#0d1726]/95 px-3.5 py-3 text-sm text-slate-200 shadow-2xl shadow-black/50 backdrop-blur animate-slide-in"
-            >
+          >
             <span className="mt-0.5 shrink-0">{ICONS[t.kind]}</span>
             <span className="flex-1 leading-snug">{t.message}</span>
             <button
@@ -139,50 +139,50 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 const FOCUSABLE =
-'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Keeps keyboard focus inside a dialog while it is open, and gives it back on close. */
 export function useFocusTrap<T extends HTMLElement>(active: boolean) {
-const ref = useRef<T>(null);
+  const ref = useRef<T>(null);
 
-useEffect(() => {
-if (!active) return;
-const node = ref.current;
-if (!node) return;
+  useEffect(() => {
+    if (!active) return;
+    const node = ref.current;
+    if (!node) return;
 
-const previous = document.activeElement as HTMLElement | null;
-const focusables = () =>
-Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-(el) => el.offsetParent !== null,
-);
+    const previous = document.activeElement as HTMLElement | null;
+    const focusables = () =>
+      Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el) => el.offsetParent !== null,
+      );
 
-(focusables()[0] ?? node).focus();
+    (focusables()[0] ?? node).focus();
 
-const onKeyDown = (event: KeyboardEvent) => {
-if (event.key !== 'Tab') return;
-const items = focusables();
-if (items.length === 0) {
-event.preventDefault();
-node.focus();
-return;
-}
-const first = items[0];
-const last = items[items.length - 1];
-if (event.shiftKey && document.activeElement === first) {
-event.preventDefault();
-last.focus();
-} else if (!event.shiftKey && document.activeElement === last) {
-event.preventDefault();
-first.focus();
-}
-};
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (items.length === 0) {
+        event.preventDefault();
+        node.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
 
-document.addEventListener('keydown', onKeyDown, true);
-return () => {
-document.removeEventListener('keydown', onKeyDown, true);
-previous?.focus?.();
-};
-}, [active]);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      previous?.focus?.();
+    };
+  }, [active]);
 
-return ref;
+  return ref;
 }

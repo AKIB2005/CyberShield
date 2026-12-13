@@ -505,7 +505,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}
-        className="relative flex max-h-[92vh] w-full ${MODAL_SIZES[size]} flex-col overflow-hidden rounded-t-2xl border border-white/10 bg-[#0a1320] shadow-2xl shadow-black/60 animate-rise sm:rounded-2xl"
+        className={`relative flex max-h-[92vh] w-full ${MODAL_SIZES[size]} flex-col overflow-hidden rounded-t-2xl border border-white/10 bg-[#0a1320] shadow-2xl shadow-black/60 animate-rise sm:rounded-2xl`}
         >
         {(title || subtitle) && (
           <header className="flex items-start justify-between gap-4 border-b border-white/[0.07] px-5 py-4">
