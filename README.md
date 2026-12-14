@@ -41,6 +41,8 @@ CyberShield is a complete full-stack application:
 
 ## Architecture
 
+For component details, data flow, and failure modes, see [Architecture](docs/ARCHITECTURE.md).
+
 ```text
 GitHub pull request
         │  webhook (HMAC-verified) or manual scan / PAT
@@ -80,6 +82,8 @@ GitHub pull request
 
 ## Quick Start
 
+For common setup and integration problems, see [Troubleshooting](docs/TROUBLESHOOTING.md).
+
 ### Prerequisites
 
 - **Node.js 22.5 or newer** — required for the built-in `node:sqlite` module. Node 24+ recommended.
@@ -117,7 +121,7 @@ Open **http://127.0.0.1:4000**. Express serves the built Security Center SPA and
 ### Tests and checks
 
 ```bash
-npm test           # 27 tests: diff parser, scan engine, API + pipeline integration
+npm test    # 27 tests: CSV helpers, diff parser, scan engine, API + pipeline integration
 npm run typecheck  # server + client
 npm run build      # server tsc + client production build
 ```
@@ -223,7 +227,7 @@ In `openai-compatible` mode, each scan sends up to `AI_MAX_FINDINGS` findings to
 
 ## API Reference
 
-All endpoints return JSON. The server listens on `http://127.0.0.1:4000` by default.
+All endpoints return JSON unless noted. The server listens on `http://127.0.0.1:4000` by default.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -242,6 +246,7 @@ All endpoints return JSON. The server listens on `http://127.0.0.1:4000` by defa
 | `GET` | `/api/scans` | Recent scans |
 | `GET` | `/api/scans/:id` | Scan detail + findings |
 | `GET` | `/api/findings` | Findings explorer (`severity`, `category`, `status`, `repo`, `rule`, `q`, `minScore`, `sort`, paging) |
+| `GET` | `/api/findings/export.csv` | CSV export (`q`, `severity`, `status`, `category`, `repo`, `rule`, `minScore`, `sort`); pagination ignored |
 | `GET` | `/api/findings/:id` | Finding + rule metadata |
 | `PATCH` | `/api/findings/:id` | Update triage status: `open`, `acknowledged`, `resolved`, `false_positive` |
 | `GET` | `/api/rules` | Full 65-rule catalog with open-finding counts |
@@ -250,6 +255,14 @@ All endpoints return JSON. The server listens on `http://127.0.0.1:4000` by defa
 | `POST` | `/api/settings/test-github` | Validate a GitHub token |
 | `POST` | `/api/settings/test-ai` | Test an OpenAI-compatible endpoint |
 | `POST` | `/api/webhooks/github` | GitHub webhook receiver (HMAC-verified) |
+
+### Findings CSV export
+
+`GET /api/findings/export.csv` accepts the same filters as `/api/findings` and always exports the full matching result set, ignoring `page` and `limit`. The response is `text/csv; charset=utf-8` with an attachment filename like `cybershield-findings-2026-12-12.csv`.
+
+Columns: `id`, `severity`, `score`, `status`, `ruleId`, `ruleName`, `category`, `repo`, `prNumber`, `file`, `lineStart`, `lineEnd`, `occurrences`, `firstSeenAt`, `lastSeenAt`, `message`.
+
+Cells follow RFC 4180 quoting, and values beginning with `=`, `+`, `-`, or `@` are prefixed with a single quote to prevent spreadsheet formula injection. The header row is always present, even when there are no matches. Each export is capped at **10,000 rows** (after filtering); the `X-Export-Truncated` response header indicates whether the cap was reached. `/api/findings/export?format=csv` is an equivalent alias.
 
 Example:
 
