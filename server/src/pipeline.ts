@@ -209,6 +209,10 @@ export async function runScan(pullRequestId: string, opts: RunScanOptions): Prom
       targets,
       settings,
     );
+    logger.info('AI analysis cache stats', {
+      cacheHits: analysis.cacheHits ?? 0,
+      cacheMisses: analysis.cacheMisses ?? 0,
+    });
 
     const findingsPayload = scanResult.findings.map((f) => ({
       ruleId: f.rule.id,
