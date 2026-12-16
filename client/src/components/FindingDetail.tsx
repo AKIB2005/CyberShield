@@ -201,7 +201,20 @@ export function FindingDetail({
                     <GitPullRequest className="h-3.5 w-3.5" />
                     {finding.repoFullName} #{finding.prNumber}
                   </Link>
-                  <CopyButton value={`${finding.file}:${finding.lineStart}`} label="Copy path" />
+                  <span className="flex items-center gap-1">
+                    {finding.sourceUrl && (
+                      <a
+                        href={finding.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-slate-500 transition hover:bg-white/[0.05] hover:text-slate-200"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open in GitHub
+                      </a>
+                    )}
+                    <CopyButton value={`${finding.file}:${finding.lineStart}`} label="Copy path" />
+                  </span>
                 </div>
                 <p className="mt-1.5 break-all font-mono text-[11px] text-slate-400">
                   {finding.file}:{finding.lineStart}

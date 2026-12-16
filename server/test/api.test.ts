@@ -489,4 +489,86 @@ test('HTTP security policy', async (t) => {
     // HSTS is production-only.
     assert.equal(res.headers.get('strict-transport-security'), null);
   });
+
+  await t.test('finding detail links to the exact GitHub file and line', async () => {
+    // The seeded finding belongs to a demo repository: no source link.
+    const demo = await api<{ finding: { sourceUrl: string | null } }>(`/api/findings/${findingId}`);
+    assert.equal(demo.res.status, 200);
+    assert.equal(demo.body.finding.sourceUrl, null);
+
+    // A real GitHub repository gets a blob URL pinned to the scanned commit,
+    // with spaces and Unicode in the path encoded per segment.
+    const repo = db.upsertRepository({
+      fullName: 'octo/widgets',
+      name: 'widgets',
+      owner: 'octo',
+      url: 'https://github.com/octo/widgets',
+      source: 'github',
+    });
+    const now = new Date().toISOString();
+    const pr = db.upsertPullRequest({
+      repoId: repo.id,
+      number: 7,
+      title: 'Add redirect handler',
+      author: 'octo',
+      state: 'open',
+      headRef: 'feature',
+      baseRef: 'main',
+      headSha: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      baseSha: 'cccccccccccccccccccccccccccccccccccccccc',
+      url: 'https://github.com/octo/widgets/pull/7',
+      changedFiles: 1,
+      additions: 3,
+      deletions: 0,
+      createdAt: now,
+      updatedAt: now,
+      mergedAt: null,
+    });
+    const scan = db.insertScan({
+      pullRequestId: pr.id,
+      status: 'completed',
+      trigger: 'manual',
+      aiMode: 'offline',
+      headSha: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    });
+    db.upsertFindings({
+      scanId: scan.id,
+      pullRequestId: pr.id,
+      repoId: repo.id,
+      findings: [
+        {
+          ruleId: 'CS2001',
+          ruleName: 'Test rule',
+          category: 'injection',
+          severity: 'high',
+          score: 80,
+          confidence: 'high',
+          taint: 'confirmed',
+          title: 'Test finding',
+          message: 'message',
+          impact: 'impact',
+          remediation: 'remediation',
+          file: 'src/my dir/café handler.ts',
+          lineStart: 42,
+          lineEnd: 42,
+          snippet: [],
+          status: 'open',
+          fingerprint: 'source-url-test-fingerprint',
+          firstSeenAt: now,
+          lastSeenAt: now,
+          occurrences: 1,
+          ai: null,
+        },
+      ],
+    });
+    const [real] = db.findingsForPullRequest(pr.id);
+    assert.ok(real, 'expected the inserted finding');
+
+    const detail = await api<{ finding: { sourceUrl: string | null } }>(`/api/findings/${real.id}`);
+    assert.equal(detail.res.status, 200);
+    assert.equal(
+      detail.body.finding.sourceUrl,
+      'https://github.com/octo/widgets/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/my%20dir/caf%C3%A9%20handler.ts#L42',
+    );
+  });
 });
