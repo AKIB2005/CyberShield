@@ -1,5 +1,6 @@
 /** Shared CyberShield UI primitives. */
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
+import { useFocusTrap } from '../lib/hooks';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
@@ -478,6 +479,8 @@ export function Modal({
   footer?: ReactNode;
   size?: keyof typeof MODAL_SIZES;
 }) {
+  const titleId = useId();
+  const dialogRef = useFocusTrap<HTMLDivElement>(open);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -497,14 +500,17 @@ export function Modal({
     <div className="fixed inset-0 z-[80] flex items-end justify-center p-0 sm:items-center sm:p-6">
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm animate-fade" onClick={onClose} />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
         className={`relative flex max-h-[92vh] w-full ${MODAL_SIZES[size]} flex-col overflow-hidden rounded-t-2xl border border-white/10 bg-[#0a1320] shadow-2xl shadow-black/60 animate-rise sm:rounded-2xl`}
-      >
+        >
         {(title || subtitle) && (
           <header className="flex items-start justify-between gap-4 border-b border-white/[0.07] px-5 py-4">
             <div className="min-w-0">
-              {title && <h2 className="text-base font-semibold text-white">{title}</h2>}
+              {title && <h2 id={titleId} className="text-base font-semibold text-white">{title}</h2>}
               {subtitle && <p className="mt-0.5 text-xs leading-relaxed text-slate-500">{subtitle}</p>}
             </div>
             <button

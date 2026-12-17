@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useApi, useToast } from '../lib/hooks';
+import { useApi, useFocusTrap, useToast } from '../lib/hooks';
 import { CATEGORY_LABEL, formatDateTime, timeAgo } from '../lib/format';
 import type { Finding, FindingStatus } from '../lib/types';
 import { CodeSnippet } from './CodeSnippet';
@@ -71,6 +71,7 @@ export function FindingDetail({
   );
   const [busy, setBusy] = useState<FindingStatus | null>(null);
   const { toast } = useToast();
+  const drawerRef = useFocusTrap<HTMLDivElement>(Boolean(findingId));
 
   useEffect(() => {
     if (!findingId) return;
@@ -111,6 +112,8 @@ export function FindingDetail({
     <div className="fixed inset-0 z-[85]">
       <div className="absolute inset-0 bg-black/65 backdrop-blur-sm animate-fade" onClick={onClose} />
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         className="absolute inset-y-0 right-0 flex w-full max-w-[700px] flex-col border-l border-white/10 bg-[#08111d] shadow-2xl shadow-black/70 animate-slide-in"
         role="dialog"
         aria-modal="true"
