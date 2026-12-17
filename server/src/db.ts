@@ -861,6 +861,38 @@ class CyberShieldDb {
     return row ? this.mapFinding(row) : undefined;
   }
 
+  /**
+   * GitHub URL of the exact file and line a finding points at, pinned to the
+   * scanned head commit. Null for demo repositories, when no head SHA is
+   * known, or when the stored repository URL is not a web URL — the UI hides
+   * the "Open in GitHub" action instead of showing a broken link.
+   */
+  findingSourceUrl(finding: Finding): string | null {
+    const row = this.get<Row>(
+      `SELECT r.source AS repo_source, r.url AS repo_url,
+              s.head_sha AS scan_head_sha, p.head_sha AS pr_head_sha
+       FROM repositories r
+       JOIN pull_requests p ON p.id = ?
+       LEFT JOIN scans s ON s.id = ?
+       WHERE r.id = ?`,
+      finding.pullRequestId,
+      finding.scanId,
+      finding.repoId,
+    );
+    if (!row || row.repo_source === 'demo') return null;
+    const repoUrl = String(row.repo_url ?? '').replace(/\/+$/, '');
+    const headSha = String(row.scan_head_sha ?? '') || String(row.pr_head_sha ?? '');
+    if (!/^https?:\/\//.test(repoUrl) || !headSha || !finding.file) return null;
+    const encodedPath = finding.file
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    if (!encodedPath) return null;
+    const anchor = finding.lineStart > 0 ? `#L${finding.lineStart}` : '';
+    return `${repoUrl}/blob/${encodeURIComponent(headSha)}/${encodedPath}${anchor}`;
+  }
+
   findingsForScan(scanId: string): Finding[] {
     return this.all<Row>('SELECT * FROM findings WHERE scan_id = ?', scanId).map((r) => this.mapFinding(r));
   }

@@ -71,6 +71,8 @@ export interface Finding {
   resolvedAt?: string | null;
   occurrences: number;
   ai?: AiAnalysis | null;
+  /** GitHub file/line URL from the finding-detail endpoint; null for demo findings. */
+  sourceUrl?: string | null;
 }
 
 export interface Scan {

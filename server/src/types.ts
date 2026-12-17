@@ -148,6 +148,11 @@ export interface Finding {
   resolvedAt?: string | null;
   occurrences: number;
   ai?: FindingAiAnalysis | null;
+  /**
+   * GitHub URL of the exact file/line, pinned to the scanned head commit.
+   * Only the finding-detail endpoint populates it; null for demo findings.
+   */
+  sourceUrl?: string | null;
 }
 
 export interface ScanCounts extends Record<string, number> {

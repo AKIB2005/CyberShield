@@ -385,7 +385,10 @@ apiRouter.get(
       return;
     }
     const rule = ALL_RULES.find((r) => r.id === finding.ruleId);
-    res.json({ finding, rule: rule ?? null });
+    res.json({
+      finding: { ...finding, sourceUrl: db.findingSourceUrl(finding) },
+      rule: rule ?? null,
+    });
   }),
 );
 
