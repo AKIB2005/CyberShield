@@ -15,6 +15,7 @@
 import { randomBytes } from 'node:crypto';
 import { redact } from './redact';
 import type { AppSettings, FindingAiAnalysis, RuleDefinition, Severity, TaintState } from '../types';
+import { db } from '../db';
 
 export interface AnalysisTarget {
   fingerprint: string;
@@ -34,6 +35,8 @@ export interface AnalysisResult {
   model?: string;
   error?: string;
   durationMs: number;
+  cacheHits?: number;
+  cacheMisses?: number;
 }
 
 const CATEGORY_NARRATIVE: Record<string, string> = {
@@ -134,8 +137,9 @@ export function offlineAnalysisBatch(targets: AnalysisTarget[]): AnalysisResult 
 
 // ── LLM provider (OpenAI-compatible) ───────────────────────────────────────
 
+const PROMPT_VERSION = '1';
 export const SYSTEM_PROMPT = `You are CyberShield AI, the analysis engine inside CyberShield, an AI-powered GitHub pull request security scanner.
-You receive security findings produced by a static analyzer: rule id, severity, file, line, and whether taint analysis proved attacker input reaches the sink. The code for each finding follows in a delimited block.
+You receive security findings produced by a static analyzer: rule id, severity, file, line, code snippet, and whether taint analysis proved attacker input reaches the sink.
 For EVERY finding you must return one object with exactly these keys:
 - "fingerprint": copy the input fingerprint verbatim
 - "summary": 1-3 sentences explaining the weakness at code level (specific, mention the actual variable/sink when possible)
@@ -262,6 +266,51 @@ export async function llmAnalysisBatch(
 ): Promise<AnalysisResult> {
   const start = Date.now();
   const limited = targets.slice(0, Math.max(1, settings.aiMaxFindings));
+  const analyses = new Map<string, FindingAiAnalysis>();
+  let cacheHits = 0;
+  const misses: AnalysisTarget[] = [];
+
+  for (const target of limited) {
+    try {
+      const cached = db.getCachedAnalysis(
+        target.fingerprint,
+        settings.aiModel,
+        PROMPT_VERSION,
+      );
+
+      if (cached) {
+        analyses.set(target.fingerprint, cached);
+        cacheHits++;
+      } else {
+        misses.push(target);
+      }
+    } catch {
+      // Cache failures must not interrupt scanning.
+      misses.push(target);
+    }
+  }
+  for (const target of targets.slice(limited.length)) {
+    analyses.set(target.fingerprint, offlineAnalysis(target));
+  }
+
+  try {
+    db.pruneAnalysisCache(1000);
+  } catch {
+    // Cache cleanup failures must not interrupt scanning.
+  }
+
+
+  const cacheMisses = misses.length;
+  if (misses.length === 0) {
+    return {
+      analyses,
+      source: 'llm',
+      model: settings.aiModel,
+      durationMs: Date.now() - start,
+      cacheHits,
+      cacheMisses,
+    };
+  }
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 60_000);
@@ -276,7 +325,7 @@ export async function llmAnalysisBatch(
         body: JSON.stringify({
           model: settings.aiModel,
           temperature: 0.2,
-          messages: buildLlmMessages(meta, limited),
+            messages: buildLlmMessages(meta, misses),
         }),
         signal: controller.signal,
       });
@@ -294,24 +343,41 @@ export async function llmAnalysisBatch(
     const parsed = extractJsonArray(content);
     if (!Array.isArray(parsed)) throw new Error('LLM response was not a JSON array');
 
-    const analyses = new Map<string, FindingAiAnalysis>();
-    for (const item of parsed as unknown[]) {
-      if (!isLlmAnalysis(item)) continue;
-      const target = limited.find((t) => t.fingerprint === item.fingerprint);
+
+    for (const item of parsed as Array<Record<string, unknown>>) {
+      const fp = String(item.fingerprint ?? '');
+      const target = misses.find((t) => t.fingerprint === fp);
+      if (
+         typeof item.summary !== 'string' ||
+        typeof item.exploitability !== 'number' ||
+        !Number.isFinite(item.exploitability) ||
+        typeof item.exploitScenario !== 'string' ||
+        typeof item.fixSuggestion !== 'string'
+     ) {
+       continue;
+     }
       if (!target) continue;
-      analyses.set(item.fingerprint, {
+      const analysis: FindingAiAnalysis = {
         source: 'llm',
         model: settings.aiModel,
-        summary: truncate(item.summary, 700),
-        exploitability: clamp(Math.round(Number(item.exploitability)), 0, 100),
-        exploitScenario: truncate(item.exploitScenario, 900),
-        fixSuggestion: truncate(item.fixSuggestion || target.rule.fixExample || '', 1600),
-      });
+        summary: truncate(String(item.summary ?? ''), 700),
+        exploitability: clamp(Number(item.exploitability ?? target.score) || target.score, 0, 100),
+        exploitScenario: truncate(String(item.exploitScenario ?? ''), 900),
+        fixSuggestion: truncate(String(item.fixSuggestion ?? target.rule.fixExample ?? ''), 1600),
+      };
+
+      analyses.set(fp, analysis);
+
+      try {
+      db.saveCachedAnalysis(fp, settings.aiModel, PROMPT_VERSION, analysis);
+      } catch {
+        // Cache failures must not interrupt scanning.
+      }
     }
 
     // Backfill anything the model skipped so every finding has analysis.
-    const fallback = offlineAnalysisBatch(targets);
-    for (const t of limited) {
+    const fallback = offlineAnalysisBatch(misses);
+    for (const t of misses) {
       if (!analyses.has(t.fingerprint)) {
         analyses.set(t.fingerprint, fallback.analyses.get(t.fingerprint)!);
       }
@@ -321,13 +387,18 @@ export async function llmAnalysisBatch(
       source: 'llm',
       model: settings.aiModel,
       durationMs: Date.now() - start,
+      cacheHits,
+      cacheMisses,
     };
   } catch (err) {
-    const fallback = offlineAnalysisBatch(targets);
+    const fallback = offlineAnalysisBatch(misses);
     return {
       ...fallback,
+      analyses: new Map([...analyses, ...fallback.analyses]),
       error: err instanceof Error ? err.message : String(err),
       durationMs: Date.now() - start,
+      cacheHits,
+      cacheMisses,
     };
   }
 }

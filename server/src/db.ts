@@ -10,6 +10,7 @@ import {
   type ActivityEvent,
   type AppSettings,
   type Finding,
+  type FindingAiAnalysis,
   type FindingStatus,
   type PullRequest,
   type Repository,
@@ -186,6 +187,18 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_analyses (
+  fingerprint   TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  analysis_json TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  last_used_at  TEXT NOT NULL,
+  PRIMARY KEY (fingerprint, model, prompt_version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_analyses_last_used
+ON ai_analyses(last_used_at);
 
 CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status);
 CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
@@ -241,6 +254,75 @@ class CyberShieldDb {
     } catch {
       /* already closed */
     }
+  }
+  getCachedAnalysis(
+    fingerprint: string,
+    model: string,
+    promptVersion: string,
+  ): FindingAiAnalysis | undefined {
+    const row = this.get<{ analysis_json: string }>(
+      `SELECT analysis_json FROM ai_analyses
+       WHERE fingerprint = ? AND model = ? AND prompt_version = ?`,
+      fingerprint,
+      model,
+      promptVersion,
+    );
+
+    if (!row) return undefined;
+
+    this.run(
+      `UPDATE ai_analyses SET last_used_at = ?
+       WHERE fingerprint = ? AND model = ? AND prompt_version = ?`,
+      nowIso(),
+      fingerprint,
+      model,
+      promptVersion,
+    );
+
+    try {
+      return JSON.parse(row.analysis_json) as FindingAiAnalysis;
+    } catch {
+      return undefined;
+    }
+  }
+
+  saveCachedAnalysis(
+    fingerprint: string,
+    model: string,
+    promptVersion: string,
+    analysis: FindingAiAnalysis,
+  ): void {
+    const timestamp = nowIso();
+
+    this.run(
+      `INSERT INTO ai_analyses
+         (fingerprint, model, prompt_version, analysis_json, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(fingerprint, model, prompt_version)
+       DO UPDATE SET
+         analysis_json = excluded.analysis_json,
+         last_used_at = excluded.last_used_at`,
+      fingerprint,
+      model,
+      promptVersion,
+      JSON.stringify(analysis),
+      timestamp,
+      timestamp,
+    );
+  }
+
+  pruneAnalysisCache(maxEntries = 1000): void {
+    const limit = Math.max(1, Math.floor(maxEntries));
+
+    this.run(
+      `DELETE FROM ai_analyses
+       WHERE rowid NOT IN (
+         SELECT rowid FROM ai_analyses
+         ORDER BY last_used_at DESC
+         LIMIT ?
+       )`,
+      limit,
+    );
   }
 
   // ── Settings ────────────────────────────────────────────────────────────

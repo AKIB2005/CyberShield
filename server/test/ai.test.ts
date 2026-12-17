@@ -2,6 +2,7 @@
  * CyberShield AI layer: secret redaction and prompt construction for external
  * models. No test here makes a network call; `fetch` is stubbed where needed.
  */
+import { randomUUID } from 'node:crypto';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { redactSecrets } from '../src/ai/redact';
@@ -166,30 +167,36 @@ function stubFetch(reply: unknown): { bodies: string[] } {
 }
 
 test('external analysis sends redacted data and validates the reply', async () => {
+  const awsFingerprint = `fp-aws-${randomUUID()}`;
+  const otherFingerprint = `fp-other-${randomUUID()}`;
   const calls = stubFetch({
     analyses: [
       {
-        fingerprint: 'fp-aws',
+        fingerprint: awsFingerprint,
         summary: 'A hardcoded AWS access key id is committed.',
         exploitScenario: 'Anyone with repository access can use the key.',
         fixSuggestion: 'const awsKey = process.env.AWS_ACCESS_KEY_ID;',
         exploitability: 88,
       },
       // Malformed item: replaced by the offline analysis.
-      { fingerprint: 'fp-other', summary: 42, exploitability: 'high' },
+      { fingerprint: otherFingerprint, summary: 42, exploitability: 'high' },
     ],
   });
-  const other = target({ fingerprint: 'fp-other', lineStart: 3 });
-  const result = await analyzeFindings(META, [target(), other], SETTINGS);
+  const other = target({ fingerprint: otherFingerprint, lineStart: 3 });
+  const result = await analyzeFindings(
+    META,
+    [target({ fingerprint: awsFingerprint }), other],
+    SETTINGS,
+  );
 
   assert.equal(calls.bodies.length, 1);
   assert.ok(!calls.bodies[0].includes(AWS_KEY), 'AWS key sent to the external model');
   assert.ok(!calls.bodies[0].includes(GH_TOKEN), 'GitHub token sent to the external model');
 
   assert.equal(result.source, 'llm');
-  assert.equal(result.analyses.get('fp-aws')?.source, 'llm');
-  assert.equal(result.analyses.get('fp-aws')?.exploitability, 88);
-  assert.equal(result.analyses.get('fp-other')?.source, 'cybershield-ai');
+  assert.equal(result.analyses.get(awsFingerprint)?.source, 'llm');
+  assert.equal(result.analyses.get(awsFingerprint)?.exploitability, 88);
+  assert.equal(result.analyses.get(otherFingerprint)?.source, 'cybershield-ai');
 });
 
 test('offline analysis makes no network call and keeps the original code', async () => {
