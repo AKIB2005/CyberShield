@@ -52,7 +52,7 @@ In scope:
 - GitHub integration, token handling, and PR comment publishing
 - AI provider configuration, prompt construction, and data handling
 - SQLite schema, credential storage, and backup/restore behaviour
-- Authentication, authorization, CORS, and security-header configuration once implemented
+- CORS and security-header configuration, and authentication/authorization once implemented
 
 Out of scope:
 
