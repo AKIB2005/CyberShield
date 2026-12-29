@@ -256,3 +256,14 @@ and removes the directory on normal shutdown. No GitHub credentials are required
 The suite checks API readiness and demo data before exercising the dashboard,
 findings, pull request tabs and 390 × 844 layouts. Failure screenshots are written to
 `test-results/`. Run the full command again after client changes to refresh the build.
+
+### Adding a SQLite migration
+
+Append a step in `server/src/migrations.ts` with the next consecutive version, a descriptive
+name and a synchronous `up(db)`. Keep earlier steps unchanged. The runner owns the
+transaction and `PRAGMA user_version`, so do not commit or change the version in a step.
+Test both a fresh database and an upgrade from the previous version in
+`server/test/migrations.test.ts`. Run `npm test` against temporary files only.
+
+Before testing an upgrade manually, set `DATABASE_URL` to an absolute path in a temporary
+directory. Backups contain the same private settings as the original. Keep them private.
