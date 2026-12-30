@@ -87,6 +87,16 @@ export const api = {
     ),
 
   repos: () => request<{ items: Repository[] }>('/repos'),
+  connectRepo: (fullName: string) =>
+    request<{ repository: Repository; imported: number; created: number; updated: number }>('/repos', {
+      method: 'POST',
+      body: JSON.stringify({ fullName }),
+    }),
+  syncRepo: (fullName: string) =>
+    request<{ repository: Repository; imported: number; created: number; updated: number }>(
+      `/repos/${fullName}/sync`,
+      { method: 'POST' },
+    ),
   repo: (fullName: string) => request<RepoDetail>(`/repos/${fullName}`),
   repoPulls: (fullName: string, params: Record<string, QueryValue> = {}) =>
     request<Paged<PullRequest>>(`/repos/${fullName}/pulls${qs(params)}`),
@@ -115,6 +125,19 @@ export const api = {
     request<{ finding: Finding }>(`/findings/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
+    }),
+  bulkUpdateFindingStatus: (ids: string[], status: FindingStatus) =>
+    request<{
+      status: FindingStatus;
+      requested: number;
+      unique: number;
+      updated: number;
+      skipped: number;
+      updatedIds: string[];
+      skippedIds: string[];
+    }>('/findings/bulk', {
+      method: 'PATCH',
+      body: JSON.stringify({ ids, status }),
     }),
 
   rules: () => request<{ categories: Array<{ id: string; label: string }>; items: RuleInfo[] }>('/rules'),

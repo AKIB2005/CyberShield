@@ -44,30 +44,235 @@ const SAFE_GLOBALS = new Set([
 const BASE_SCORE: Record<Severity, number> = { critical: 92, high: 78, medium: 58, low: 34, info: 14 };
 const CONF_MULT = { high: 1, medium: 0.9, low: 0.78 } as const;
 
-/** Track simple assignments tainted by user input across the file. */
+const IDENT_RE = /[A-Za-z_$][\w$]*/g;
+
+function exprIsTainted(expr: string, tainted: Set<string>): boolean {
+  if (DIRECT_SOURCE.test(expr)) return true;
+  if (tainted.size === 0) return false;
+  const tokens = expr.match(IDENT_RE);
+  if (!tokens) return false;
+  for (const token of tokens) {
+    if (tainted.has(token)) return true;
+  }
+  return false;
+}
+
+/** Split a call argument list on top-level commas, respecting nesting and quotes. */
+function splitTopLevelArgs(argList: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < argList.length; i++) {
+    const ch = argList[i];
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && i + 1 < argList.length) {
+        current += argList[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(' || ch === '[' || ch === '{') {
+      depth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && depth === 0) {
+      if (current.trim()) args.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) args.push(current.trim());
+  return args;
+}
+
+/** Extract parameter identifier names from a JS/TS function parameter list. */
+function parseParamNames(paramList: string): string[] {
+  return splitTopLevelArgs(paramList).map((raw) => {
+    const withoutDefault = raw.split('=')[0].trim();
+    const withoutRest = withoutDefault.replace(/^\.\.\./, '').trim();
+    const withoutType = withoutRest.split(':')[0].trim().replace(/\?$/, '');
+    return /^[A-Za-z_$][\w$]*$/.test(withoutType) ? withoutType : '';
+  });
+}
+
+/** Extract balanced parenthesised content starting at the index of '('. */
+function extractBalancedParens(text: string, openIdx: number): { content: string; endIdx: number } | null {
+  if (text[openIdx] !== '(') return null;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < text.length) {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) {
+        return { content: text.slice(openIdx + 1, i), endIdx: i };
+      }
+    }
+  }
+  return null;
+}
+
+/** Check whether an accumulated assignment RHS clearly continues on the next line. */
+function rhsContinues(rhs: string): boolean {
+  const trimmed = rhs.trim();
+  if (!trimmed) return true;
+  if (trimmed.endsWith(';')) return false;
+  if (/(?:\+|\?|&&|\|\||,|:\s*|\(|\[|\{|=)$/.test(trimmed)) return true;
+  let parens = 0;
+  let brackets = 0;
+  let braces = 0;
+  let backtick = false;
+  let quote: string | null = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < trimmed.length) i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (backtick) {
+      if (ch === '\\' && i + 1 < trimmed.length) i++;
+      else if (ch === '`') backtick = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '`') backtick = true;
+    else if (ch === '(') parens++;
+    else if (ch === ')') parens = Math.max(0, parens - 1);
+    else if (ch === '[') brackets++;
+    else if (ch === ']') brackets = Math.max(0, brackets - 1);
+    else if (ch === '{') braces++;
+    else if (ch === '}') braces = Math.max(0, braces - 1);
+  }
+  return parens > 0 || brackets > 0 || braces > 0 || backtick;
+}
+
+/** Collect single- and multi-line assignments (`lhs = rhs`) from source lines. */
+function extractAssignments(lines: string[]): Array<{ lhs: string; rhs: string }> {
+  const out: Array<{ lhs: string; rhs: string }> = [];
+  const startRe =
+    /^\s*(?:(?:export|const|let|var)\s+)*([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$<>[\]|&.,\s]*)?=(?![=>])\s*(.*)$/;
+  const leadingContinuationRe = /^\s*(?:\+|-|\?|&&|\|\||\.)/;
+  for (let i = 0; i < lines.length; i++) {
+    const match = startRe.exec(lines[i]);
+    if (!match) continue;
+    const lhs = match[1];
+    let rhs = match[2];
+    let consumed = 0;
+    while (
+      consumed < 8 &&
+      i + consumed + 1 < lines.length &&
+      (rhsContinues(rhs) ||
+        (!rhs.trimEnd().endsWith(';') && leadingContinuationRe.test(lines[i + consumed + 1])))
+    ) {
+      consumed++;
+      rhs += '\n' + lines[i + consumed];
+    }
+    out.push({ lhs, rhs: rhs.replace(/;\s*$/, '') });
+  }
+  return out;
+}
+
+/** Collect local function declarations and arrow functions with parameter names. */
+function extractFunctionParams(source: string): Map<string, string[]> {
+  const funcs = new Map<string, string[]>();
+  const declRe = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = declRe.exec(source))) {
+    const name = m[1];
+    const openIdx = m.index + m[0].length - 1;
+    const balanced = extractBalancedParens(source, openIdx);
+    if (balanced) funcs.set(name, parseParamNames(balanced.content));
+  }
+  const arrowRe = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^;\n]+?)?\s*=\s*(?:async\s+)?\(/g;
+  while ((m = arrowRe.exec(source))) {
+    const name = m[1];
+    const openIdx = m.index + m[0].length - 1;
+    const balanced = extractBalancedParens(source, openIdx);
+    if (!balanced) continue;
+    const tail = source.slice(balanced.endIdx + 1, balanced.endIdx + 80);
+    if (/^\s*(?::[^=]+)?=>/.test(tail)) {
+      funcs.set(name, parseParamNames(balanced.content));
+    }
+  }
+  return funcs;
+}
+
+/** Collect call sites targeting locally declared functions. */
+function extractFunctionCalls(
+  source: string,
+  funcParams: Map<string, string[]>,
+): Array<{ name: string; args: string[] }> {
+  if (funcParams.size === 0) return [];
+  const calls: Array<{ name: string; args: string[] }> = [];
+  const callRe = /\b([A-Za-z_$][\w$]*)\s*\(/g;
+  let m: RegExpExecArray | null;
+  while ((m = callRe.exec(source))) {
+    const name = m[1];
+    if (!funcParams.has(name)) continue;
+    const before = source.slice(Math.max(0, m.index - 12), m.index);
+    if (/\bfunction\s+$|\bnew\s+$|\.\s*$/.test(before)) continue;
+    const openIdx = m.index + m[0].length - 1;
+    const balanced = extractBalancedParens(source, openIdx);
+    if (!balanced) continue;
+    calls.push({ name, args: splitTopLevelArgs(balanced.content) });
+  }
+  return calls;
+}
+
+/** Track assignments (including multi-line) and helper-function parameter taint across the file. */
 function collectTaintedIdentifiers(lines: string[]): Set<string> {
   const set = new Set<string>();
-  const assignRe = /([A-Za-z_$][\w$]*)\s*=\s*([^;}\n]+)/g;
-  for (let pass = 0; pass < 3; pass++) {
+  const source = lines.join('\n');
+  const assignments = extractAssignments(lines);
+  const funcParams = extractFunctionParams(source);
+  const calls = extractFunctionCalls(source, funcParams);
+
+  for (let pass = 0; pass < 5; pass++) {
     let changed = false;
-    for (const line of lines) {
-      assignRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = assignRe.exec(line))) {
-        const lhs = m[1];
-        const rhs = m[2];
-        if (set.has(lhs)) continue;
-        let tainted = DIRECT_SOURCE.test(rhs);
-        if (!tainted) {
-          for (const id of set) {
-            if (new RegExp(`\\b${id}\\b`).test(rhs)) {
-              tainted = true;
-              break;
-            }
-          }
-        }
-        if (tainted) {
-          set.add(lhs);
+    for (const { lhs, rhs } of assignments) {
+      if (set.has(lhs)) continue;
+      if (exprIsTainted(rhs, set)) {
+        set.add(lhs);
+        changed = true;
+      }
+    }
+    for (const { name, args } of calls) {
+      const params = funcParams.get(name);
+      if (!params) continue;
+      for (let i = 0; i < Math.min(params.length, args.length); i++) {
+        const param = params[i];
+        if (!param || set.has(param)) continue;
+        if (exprIsTainted(args[i], set)) {
+          set.add(param);
           changed = true;
         }
       }

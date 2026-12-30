@@ -224,6 +224,85 @@ test('CyberShield API and scan pipeline', async (t) => {
     });
   });
 
+  await t.test('findings can be bulk triaged with validation, deduplication, and audit events', async () => {
+    const listed = await api<{ items: Array<{ id: string }> }>('/api/findings?limit=3');
+    assert.equal(listed.res.status, 200);
+    assert.ok(listed.body.items.length >= 2);
+    const [firstId, secondId] = listed.body.items.map((f) => f.id);
+
+    const beforeActivity = await api<{ items: Array<{ type: string; title: string }> }>('/api/activity?limit=100');
+    const ackCountBefore = beforeActivity.body.items.filter((a) => a.type === 'finding.acknowledged').length;
+
+    // Success + deduplication + unknown ID (partial update).
+    const bulk = await api<{
+      status: string;
+      requested: number;
+      unique: number;
+      updated: number;
+      skipped: number;
+      updatedIds: string[];
+      skippedIds: string[];
+    }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [firstId, firstId, secondId, 'missing-finding-id'], status: 'acknowledged' }),
+    });
+    assert.equal(bulk.res.status, 200);
+    assert.equal(bulk.body.status, 'acknowledged');
+    assert.equal(bulk.body.requested, 4);
+    assert.equal(bulk.body.unique, 3);
+    assert.equal(bulk.body.updated, 2);
+    assert.equal(bulk.body.skipped, 1);
+    assert.deepEqual(bulk.body.updatedIds, [firstId, secondId]);
+    assert.deepEqual(bulk.body.skippedIds, ['missing-finding-id']);
+
+    // Activity/audit records created once per updated unique finding (not duplicates or skipped).
+    const afterActivity = await api<{ items: Array<{ type: string; title: string }> }>('/api/activity?limit=100');
+    const ackCountAfter = afterActivity.body.items.filter((a) => a.type === 'finding.acknowledged').length;
+    assert.equal(ackCountAfter - ackCountBefore, 2);
+
+    // Invalid status rejected.
+    const badStatus = await api<{ error: string }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [firstId], status: 'bogus' }),
+    });
+    assert.equal(badStatus.res.status, 400);
+
+    // Empty / invalid IDs rejected.
+    const emptyIds = await api<{ error: string }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [], status: 'resolved' }),
+    });
+    assert.equal(emptyIds.res.status, 400);
+
+    const blankId = await api<{ error: string }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: ['  '], status: 'resolved' }),
+    });
+    assert.equal(blankId.res.status, 400);
+
+    // Batch cap (100) enforced before deduplication.
+    const tooMany = await api<{ error: string }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: Array.from({ length: 101 }, () => firstId), status: 'resolved' }),
+    });
+    assert.equal(tooMany.res.status, 400);
+
+    // Reopen updated findings to keep later assertions clean.
+    const reopened = await api<{ updated: number; skipped: number }>('/api/findings/bulk', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids: [firstId, secondId], status: 'open' }),
+    });
+    assert.equal(reopened.res.status, 200);
+    assert.equal(reopened.body.updated, 2);
+    assert.equal(reopened.body.skipped, 0);
+  });
+
   await t.test('rescan endpoint tracks occurrences and scan history', async () => {
     const rescanned = await api<{
       scan: { status: string; riskScore: number };
@@ -315,6 +394,107 @@ test('CyberShield API and scan pipeline', async (t) => {
     });
     assert.equal(ignored.res.status, 202);
     assert.equal(ignored.body.ignored, 'issues');
+  });
+
+  await t.test('webhook deliveries are de-duplicated and limited to allowed repositories', async () => {
+    const secret = 'integration-webhook-secret';
+    await api('/api/settings', jsonBody({ githubWebhookSecret: secret }));
+    const sign = (payload: string): string =>
+      `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}`;
+    const send = (event: string, delivery: string, payload: string) =>
+      api<{ ok?: boolean; ignored?: string; duplicate?: boolean; error?: string; repository?: string }>(
+        '/api/webhooks/github',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-github-event': event,
+            'x-github-delivery': delivery,
+            'x-hub-signature-256': sign(payload),
+          },
+          body: payload,
+        },
+      );
+    const prPayload = (fullName: string): string =>
+      JSON.stringify({
+        action: 'labeled',
+        number: 7,
+        repository: { full_name: fullName, name: fullName.split('/')[1], owner: { login: fullName.split('/')[0] } },
+        pull_request: { number: 7 },
+      });
+    const deliveries = (id: string) =>
+      db.all<{ status: string }>('SELECT status FROM webhook_deliveries WHERE delivery_id = ?', id).map((r) => r.status);
+    const activityCount = (type: string) =>
+      db.get<{ n: number }>('SELECT COUNT(*) AS n FROM activity WHERE type = ?', type)!.n;
+
+    // the first delivery is processed, a redelivery with the same id is not
+    const first = await send('pull_request', 'dup-1', prPayload('acme/web'));
+    assert.equal(first.res.status, 202);
+    assert.equal(first.body.ignored, 'action:labeled');
+    const receivedBefore = activityCount('webhook.received');
+    const duplicate = await send('pull_request', 'dup-1', prPayload('acme/web'));
+    assert.equal(duplicate.res.status, 202);
+    assert.equal(duplicate.body.duplicate, true);
+    assert.equal(activityCount('webhook.received'), receivedBefore, 'a duplicate must not be processed again');
+    assert.equal(activityCount('webhook.duplicate'), 1);
+    assert.deepEqual(deliveries('dup-1'), ['ignored']);
+    const duplicateActivity = db.get<{ meta_json: string }>(
+      "SELECT meta_json FROM activity WHERE type = 'webhook.duplicate'",
+    )!;
+    assert.deepEqual(JSON.parse(duplicateActivity.meta_json), {
+      delivery: 'dup-1',
+      event: 'pull_request',
+      repository: 'acme/web',
+    });
+
+    // invalid allow-list entries are refused
+    const invalid = await api<{ error: string }>('/api/settings', jsonBody({ githubAllowedRepos: 'acme/web, not a repo' }));
+    assert.equal(invalid.res.status, 400);
+    assert.match(invalid.body.error, /owner\/repo/);
+
+    const saved = await api('/api/settings', jsonBody({ githubAllowedRepos: 'Acme/Web, acme/api' }));
+    assert.equal(saved.res.status, 200);
+    const settings = await api<{ githubAllowedRepos: string[] }>('/api/settings');
+    assert.deepEqual(settings.body.githubAllowedRepos, ['acme/web', 'acme/api']);
+
+    // allowed repositories are processed, names match case-insensitively
+    const allowed = await send('pull_request', 'allow-1', prPayload('ACME/web'));
+    assert.equal(allowed.res.status, 202);
+    assert.equal(allowed.body.ignored, 'action:labeled');
+
+    // other repositories are rejected without being recorded as deliveries
+    const blocked = await send('pull_request', 'block-1', prPayload('evil/repo'));
+    assert.equal(blocked.res.status, 403);
+    assert.equal(blocked.body.repository, 'evil/repo');
+    assert.deepEqual(deliveries('block-1'), []);
+    assert.equal(activityCount('webhook.rejected'), 1);
+
+    // ping still works and unsigned deliveries are still rejected
+    const pingPayload = JSON.stringify({ zen: 'Design for failure.' });
+    const ping = await send('ping', 'ping-1', pingPayload);
+    assert.equal(ping.res.status, 200);
+    const unsigned = await api<{ error: string }>('/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-github-delivery': 'unsigned-1' },
+      body: prPayload('acme/web'),
+    });
+    assert.equal(unsigned.res.status, 401);
+    assert.deepEqual(deliveries('unsigned-1'), []);
+
+    await api('/api/settings', jsonBody({ githubAllowedRepos: [] }));
+    const cleared = await api<{ githubAllowedRepos: string[] }>('/api/settings');
+    assert.deepEqual(cleared.body.githubAllowedRepos, []);
+  });
+
+  await t.test('webhook deliveries older than 7 days are pruned', async () => {
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    db.run(
+      `INSERT INTO webhook_deliveries (delivery_id, event, received_at, status) VALUES ('old-1', 'pull_request', ?, 'queued')`,
+      old,
+    );
+    assert.equal(db.recordWebhookDelivery({ deliveryId: 'new-1', event: 'pull_request', status: 'received' }), true);
+    assert.equal(db.get('SELECT 1 FROM webhook_deliveries WHERE delivery_id = ?', 'old-1'), undefined);
+    assert.equal(db.recordWebhookDelivery({ deliveryId: 'new-1', event: 'pull_request', status: 'received' }), false);
   });
 
   await t.test('unknown API routes return a JSON 404', async () => {
@@ -572,4 +752,54 @@ test('HTTP security policy', async (t) => {
       'https://github.com/octo/widgets/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/src/my%20dir/caf%C3%A9%20handler.ts#L42',
     );
   });
+});
+
+test('GET /api/activity supports offset pagination', async () => {
+  const baseMs = Date.parse('2030-01-01T00:00:00.000Z');
+  const titles: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const title = `activity-page-test-${i}`;
+    titles.push(title);
+    db.addActivity('scan.completed', {
+      repoFullName: 'acme/data-platform',
+      prNumber: 56,
+      title,
+      message: `msg-${i}`,
+      createdAt: new Date(baseMs + i * 1000).toISOString(),
+    });
+  }
+  try {
+    const all = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=50');
+    assert.equal(all.res.status, 200);
+    assert.ok(all.body.items.length >= 5);
+
+    const page1 = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=2&offset=0');
+    const page2 = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=2&offset=2');
+    const page3 = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=2&offset=4');
+    const empty = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=2&offset=999');
+    const negative = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity?limit=2&offset=-3');
+
+    assert.deepEqual(
+      page1.body.items.map((a) => a.id),
+      all.body.items.slice(0, 2).map((a) => a.id),
+    );
+    assert.deepEqual(
+      page2.body.items.map((a) => a.id),
+      all.body.items.slice(2, 4).map((a) => a.id),
+    );
+    assert.deepEqual(
+      page3.body.items.map((a) => a.id),
+      all.body.items.slice(4, 6).map((a) => a.id),
+    );
+    assert.deepEqual(empty.body.items, []);
+    assert.deepEqual(negative.body.items, page1.body.items);
+
+    const defaultRes = await api<{ items: Array<{ id: string; title: string }> }>('/api/activity');
+    assert.equal(defaultRes.res.status, 200);
+    assert.equal(defaultRes.body.items[0]?.title, titles[4]);
+  } finally {
+    for (const title of titles) {
+      db.run('DELETE FROM activity WHERE title = ?', title);
+    }
+  }
 });

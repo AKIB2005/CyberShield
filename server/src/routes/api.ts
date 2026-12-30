@@ -2,6 +2,7 @@
  * CyberShield REST API — powers the CyberShield Security Center.
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { parseRepoList } from '../config';
 import { db } from '../db';
 import { logger } from '../logger';
 import { GitHubClient, GitHubError } from '../github/client';
@@ -61,7 +62,8 @@ interface ParsedFindingsFilter {
 /** Parse the shared findings filters used by both the list and CSV endpoints. */
 function parseFindingsFilter(req: Request): ParsedFindingsFilter {
   const sortRaw = String(req.query.sort ?? 'score');
-  const minScoreRaw = typeof req.query.minScore === 'string' ? Number(req.query.minScore) : undefined;
+  const minScoreParam = typeof req.query.minScore === 'string' ? req.query.minScore.trim() : '';
+  const minScoreRaw = minScoreParam ? Number(minScoreParam) : undefined;
   return {
     severity: parseList<Severity>(req.query.severity, SEVERITIES),
     category: parseList<RuleCategory>(req.query.category, RULE_CATEGORIES),
@@ -74,8 +76,11 @@ function parseFindingsFilter(req: Request): ParsedFindingsFilter {
     repo: typeof req.query.repo === 'string' ? req.query.repo : undefined,
     ruleId: typeof req.query.rule === 'string' ? req.query.rule : undefined,
     q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    // Ignore non-numeric input and clamp numeric values to the score range.
     minScore:
-      minScoreRaw !== undefined && Number.isFinite(minScoreRaw) ? minScoreRaw : undefined,
+      minScoreRaw !== undefined && Number.isFinite(minScoreRaw)
+        ? Math.min(100, Math.max(0, minScoreRaw))
+        : undefined,
     sort: sortRaw === 'firstSeen' ? 'firstSeen' : sortRaw === 'lastSeen' ? 'lastSeen' : 'score',
   };
 }
@@ -124,8 +129,10 @@ apiRouter.get(
 apiRouter.get(
   '/activity',
   h((req, res) => {
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 30));
-    res.json({ items: db.listActivity(limit) });
+    const limit = Math.min(200, Math.max(1, Math.floor(Number(req.query.limit)) || 30));
+    const offsetRaw = Number(req.query.offset);
+    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+    res.json({ items: db.listActivity(limit, offset) });
   }),
 );
 
@@ -147,10 +154,169 @@ apiRouter.get(
 
 // ── Repositories ────────────────────────────────────────────────────────────
 
+const REPO_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+function parseRepoInput(body: unknown): { owner: string; repo: string } | null {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  if (typeof record.fullName === 'string') {
+    const parts = record.fullName.trim().split('/');
+    if (parts.length === 2 && REPO_SEGMENT_RE.test(parts[0]) && REPO_SEGMENT_RE.test(parts[1])) {
+      return { owner: parts[0], repo: parts[1] };
+    }
+    return null;
+  }
+  if (typeof record.owner === 'string' && typeof record.repo === 'string') {
+    const owner = record.owner.trim();
+    const repo = record.repo.trim();
+    if (REPO_SEGMENT_RE.test(owner) && REPO_SEGMENT_RE.test(repo)) {
+      return { owner, repo };
+    }
+  }
+  return null;
+}
+
+async function connectOrSyncGitHubRepo(owner: string, repo: string) {
+  const settings = db.getSettings();
+  const token = settings.githubToken?.trim();
+  if (!token) {
+    throw new GitHubError(
+      'GitHub token is required to connect or sync a repository.',
+      400,
+      'Add a personal access token in Settings (repo scope for private repos, public_repo for public repos).',
+    );
+  }
+
+  const client = new GitHubClient(token);
+  const ghRepo = await client.getRepo(owner, repo);
+  const ghPulls = await client.listPulls(ghRepo.owner.login, ghRepo.name, 'open');
+
+  const existed = Boolean(db.getRepository(ghRepo.full_name));
+  const repository = db.upsertRepository({
+    fullName: ghRepo.full_name,
+    name: ghRepo.name,
+    owner: ghRepo.owner.login,
+    description: ghRepo.description,
+    defaultBranch: ghRepo.default_branch,
+    isPrivate: ghRepo.private,
+    language: ghRepo.language,
+    url: ghRepo.html_url,
+    source: 'github',
+  });
+
+  const existingNumbers = new Set(
+    db.listPullRequests({ repo: repository.fullName, limit: 1000 }).items.map((p) => p.number),
+  );
+  let created = 0;
+  let updated = 0;
+  const importedPulls = [];
+  for (const p of ghPulls) {
+    if (existingNumbers.has(p.number)) updated += 1;
+    else created += 1;
+    importedPulls.push(
+      db.upsertPullRequest({
+        repoId: repository.id,
+        number: p.number,
+        title: p.title,
+        author: p.user?.login ?? 'unknown',
+        state: p.merged_at ? 'merged' : p.state,
+        headRef: p.head.ref,
+        baseRef: p.base.ref,
+        headSha: p.head.sha,
+        baseSha: p.base.sha,
+        url: p.html_url,
+        additions: p.additions,
+        deletions: p.deletions,
+        changedFiles: p.changed_files,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+        mergedAt: p.merged_at,
+      }),
+    );
+  }
+
+  if (!existed) {
+    db.addActivity('repo.added', {
+      repoFullName: repository.fullName,
+      title: `Connected ${repository.fullName}`,
+      message: `Imported ${ghPulls.length} open pull request${ghPulls.length === 1 ? '' : 's'}.`,
+    });
+  }
+
+  const refreshed = db.getRepository(repository.fullName) ?? repository;
+  return {
+    existed,
+    repository: refreshed,
+    imported: ghPulls.length,
+    created,
+    updated,
+    pulls: importedPulls,
+  };
+}
+
 apiRouter.get(
   '/repos',
   h((req, res) => {
     res.json({ items: db.listRepositories() });
+  }),
+);
+
+apiRouter.post(
+  '/repos',
+  h(async (req, res) => {
+    const parsed = parseRepoInput(req.body);
+    if (!parsed) {
+      res.status(400).json({ error: 'Provide a valid repository as "owner/repo" or { owner, repo }.' });
+      return;
+    }
+    try {
+      const result = await connectOrSyncGitHubRepo(parsed.owner, parsed.repo);
+      res.status(result.existed ? 200 : 201).json({
+        repository: result.repository,
+        imported: result.imported,
+        created: result.created,
+        updated: result.updated,
+      });
+    } catch (err) {
+      if (err instanceof GitHubError) {
+        const status = err.status === 0 ? 502 : err.status;
+        res.status(status).json({
+          error: err.hint ? `${err.message} ${err.hint}` : err.message,
+        });
+        return;
+      }
+      throw err;
+    }
+  }),
+);
+
+apiRouter.post(
+  '/repos/:owner/:repo/sync',
+  h(async (req, res) => {
+    const owner = String(req.params.owner ?? '').trim();
+    const repo = String(req.params.repo ?? '').trim();
+    if (!REPO_SEGMENT_RE.test(owner) || !REPO_SEGMENT_RE.test(repo)) {
+      res.status(400).json({ error: 'Invalid repository owner or name.' });
+      return;
+    }
+    try {
+      const result = await connectOrSyncGitHubRepo(owner, repo);
+      res.json({
+        repository: result.repository,
+        imported: result.imported,
+        created: result.created,
+        updated: result.updated,
+      });
+    } catch (err) {
+      if (err instanceof GitHubError) {
+        const status = err.status === 0 ? 502 : err.status;
+        res.status(status).json({
+          error: err.hint ? `${err.message} ${err.hint}` : err.message,
+        });
+        return;
+      }
+      throw err;
+    }
   }),
 );
 
@@ -392,11 +558,61 @@ apiRouter.get(
   }),
 );
 
+const FINDING_STATUSES: readonly FindingStatus[] = [
+  'open',
+  'acknowledged',
+  'resolved',
+  'false_positive',
+];
+
+const MAX_BULK_TRIAGE_IDS = 100;
+
+// Register bulk triage before `/findings/:id`, otherwise Express treats `bulk`
+// as a finding ID.
+apiRouter.patch(
+  '/findings/bulk',
+  h((req, res) => {
+    const status = req.body?.status as FindingStatus;
+    if (!FINDING_STATUSES.includes(status)) {
+      res.status(400).json({ error: 'Invalid status' });
+      return;
+    }
+    const rawIds: unknown = req.body?.ids;
+    if (!Array.isArray(rawIds) || rawIds.length === 0) {
+      res.status(400).json({ error: 'ids must be a non-empty array' });
+      return;
+    }
+    if (rawIds.length > MAX_BULK_TRIAGE_IDS) {
+      res.status(400).json({ error: `Maximum batch size is ${MAX_BULK_TRIAGE_IDS} finding IDs` });
+      return;
+    }
+    const normalizedIds: string[] = [];
+    for (const entry of rawIds) {
+      if (typeof entry !== 'string' || !entry.trim()) {
+        res.status(400).json({ error: 'Each finding ID must be a non-empty string' });
+        return;
+      }
+      normalizedIds.push(entry.trim());
+    }
+    const uniqueIds = Array.from(new Set(normalizedIds));
+    const result = db.bulkUpdateFindingStatus(uniqueIds, status);
+    res.json({
+      status,
+      requested: rawIds.length,
+      unique: uniqueIds.length,
+      updated: result.updated,
+      skipped: result.skipped,
+      updatedIds: result.updatedIds,
+      skippedIds: result.skippedIds,
+    });
+  }),
+);
+
 apiRouter.patch(
   '/findings/:id',
   h((req, res) => {
     const status = req.body?.status as FindingStatus;
-    if (!['open', 'acknowledged', 'resolved', 'false_positive'].includes(status)) {
+    if (!FINDING_STATUSES.includes(status)) {
       res.status(400).json({ error: 'Invalid status' });
       return;
     }
@@ -480,6 +696,7 @@ apiRouter.get(
       githubWebhookSecret: maskSecret(s.githubWebhookSecret),
       githubWebhookSecretSet: Boolean(s.githubWebhookSecret),
       githubAutoScan: s.githubAutoScan,
+      githubAllowedRepos: s.githubAllowedRepos,
       postComments: s.postComments,
       aiMode: s.aiMode,
       aiBaseUrl: s.aiBaseUrl,
@@ -528,6 +745,16 @@ apiRouter.put(
     }
     if (typeof body.githubAutoScan === 'boolean') patch.githubAutoScan = body.githubAutoScan;
     if (typeof body.postComments === 'boolean') patch.postComments = body.postComments;
+    if (body.githubAllowedRepos !== undefined) {
+      const { repos, invalid } = parseRepoList(body.githubAllowedRepos);
+      if (invalid.length > 0) {
+        res.status(400).json({
+          error: `Allowed repositories must be "owner/repo": ${invalid.slice(0, 5).join(', ')}`,
+        });
+        return;
+      }
+      patch.githubAllowedRepos = repos;
+    }
 
     const saved = db.saveSettings(patch);
     if (Object.keys(patch).length > 0) {
