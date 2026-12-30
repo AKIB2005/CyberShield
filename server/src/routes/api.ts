@@ -62,7 +62,8 @@ interface ParsedFindingsFilter {
 /** Parse the shared findings filters used by both the list and CSV endpoints. */
 function parseFindingsFilter(req: Request): ParsedFindingsFilter {
   const sortRaw = String(req.query.sort ?? 'score');
-  const minScoreRaw = typeof req.query.minScore === 'string' ? Number(req.query.minScore) : undefined;
+  const minScoreParam = typeof req.query.minScore === 'string' ? req.query.minScore.trim() : '';
+  const minScoreRaw = minScoreParam ? Number(minScoreParam) : undefined;
   return {
     severity: parseList<Severity>(req.query.severity, SEVERITIES),
     category: parseList<RuleCategory>(req.query.category, RULE_CATEGORIES),
@@ -75,8 +76,11 @@ function parseFindingsFilter(req: Request): ParsedFindingsFilter {
     repo: typeof req.query.repo === 'string' ? req.query.repo : undefined,
     ruleId: typeof req.query.rule === 'string' ? req.query.rule : undefined,
     q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    // Ignore non-numeric input and clamp numeric values to the score range.
     minScore:
-      minScoreRaw !== undefined && Number.isFinite(minScoreRaw) ? minScoreRaw : undefined,
+      minScoreRaw !== undefined && Number.isFinite(minScoreRaw)
+        ? Math.min(100, Math.max(0, minScoreRaw))
+        : undefined,
     sort: sortRaw === 'firstSeen' ? 'firstSeen' : sortRaw === 'lastSeen' ? 'lastSeen' : 'score',
   };
 }
