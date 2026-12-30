@@ -213,7 +213,7 @@ Severity distribution: 13 critical, 28 high, 22 medium, 4 low.
 
 For local development, expose the server with a tunnel such as ngrok or smee.io and use the public URL as the webhook payload URL. The webhook requires a configured secret and does not accept unsigned payloads.
 
-Deliveries are de-duplicated by their `X-GitHub-Delivery` id, so a redelivered event returns `202` with `duplicate: true` and does not start a second scan. Delivery ids are kept for 7 days. To accept events only from your own repositories, set **Allowed repositories** in Settings (or `GITHUB_ALLOWED_REPOS`); other repositories receive `403`. Rejected and duplicate deliveries appear in the activity feed with the delivery id, event and repository only, never the payload.
+Deliveries are de-duplicated by their `X-GitHub-Delivery` id, so a redelivered event returns `202` with `duplicate: true` and does not start a second scan. Delivery ids are kept for 7 days. To accept events only from your own repositories, set **Allowed repositories** in Settings (or `GITHUB_ALLOWED_REPOS`); other repositories receive `403`. Rejected and duplicate deliveries appear in the activity feed with the delivery id, event and repository only, never the payload. Recent deliveries (event, repository, received time and status) are also listed under **Settings → GitHub integration → Recent webhook deliveries**, with a manual reload button.
 
 You can also scan any stored pull request on demand with **Rescan** in the PR analysis page, or `POST /api/pulls/:id/scan`.
 
@@ -285,6 +285,7 @@ All endpoints return JSON unless noted. The server listens on `http://127.0.0.1:
 | `POST` | `/api/settings/test-github` | Validate a GitHub token |
 | `POST` | `/api/settings/test-ai` | Test an OpenAI-compatible endpoint |
 | `POST` | `/api/webhooks/github` | GitHub webhook receiver (HMAC-verified) |
+| `GET` | `/api/webhooks/deliveries?limit=25` | Recent webhook delivery metadata, newest first (`limit` clamped to 1–100); never headers, signatures or payloads |
 
 ### Findings CSV export
 

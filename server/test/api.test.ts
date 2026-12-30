@@ -497,6 +497,95 @@ test('CyberShield API and scan pipeline', async (t) => {
     assert.equal(db.recordWebhookDelivery({ deliveryId: 'new-1', event: 'pull_request', status: 'received' }), false);
   });
 
+  await t.test('recent webhook deliveries endpoint returns metadata newest first with a clamped limit', async () => {
+    interface DeliveryItem {
+      deliveryId: string;
+      event: string;
+      action: string | null;
+      repository: string | null;
+      receivedAt: string;
+      status: string;
+    }
+    const list = (query = '') => api<{ items: DeliveryItem[] }>(`/api/webhooks/deliveries${query}`);
+
+    // Record three deliveries, then pin received_at so the order is exact.
+    const base = Date.now();
+    const seed = [
+      { deliveryId: 'list-oldest', action: 'opened', repository: 'acme/web', status: 'queued', at: base + 10_000 },
+      { deliveryId: 'list-middle', action: 'synchronize', repository: 'acme/api', status: 'ignored', at: base + 20_000 },
+      { deliveryId: 'list-newest', action: null, repository: null, status: 'received', at: base + 30_000 },
+    ];
+    for (const row of seed) {
+      assert.equal(
+        db.recordWebhookDelivery({
+          deliveryId: row.deliveryId,
+          event: 'pull_request',
+          action: row.action,
+          repository: row.repository,
+          status: row.status,
+        }),
+        true,
+      );
+      db.run(
+        'UPDATE webhook_deliveries SET received_at = ? WHERE delivery_id = ?',
+        new Date(row.at).toISOString(),
+        row.deliveryId,
+      );
+    }
+
+    const { res, body } = await list();
+    assert.equal(res.status, 200);
+    assert.deepEqual(
+      body.items.slice(0, 3).map((item) => item.deliveryId),
+      ['list-newest', 'list-middle', 'list-oldest'],
+      'deliveries must be newest first',
+    );
+    assert.deepEqual(body.items[0], {
+      deliveryId: 'list-newest',
+      event: 'pull_request',
+      action: null,
+      repository: null,
+      receivedAt: new Date(base + 30_000).toISOString(),
+      status: 'received',
+    });
+    assert.equal(body.items[1].repository, 'acme/api');
+    assert.equal(body.items[2].action, 'opened');
+
+    // Metadata only: no headers, signatures, secrets or payload fields leak.
+    for (const item of body.items) {
+      assert.deepEqual(Object.keys(item).sort(), [
+        'action',
+        'deliveryId',
+        'event',
+        'receivedAt',
+        'repository',
+        'status',
+      ]);
+    }
+    const serialized = JSON.stringify(body);
+    for (const forbidden of ['signature', 'payload', 'headers', 'secret', 'x-hub']) {
+      assert.ok(!serialized.toLowerCase().includes(forbidden), `response must not contain ${forbidden}`);
+    }
+
+    // The limit is honoured and clamped to 1–100; junk falls back to 25.
+    for (let i = 0; i < 105; i += 1) {
+      db.run(
+        `INSERT INTO webhook_deliveries (delivery_id, event, action, repository, received_at, status)
+         VALUES (?, 'pull_request', 'opened', 'acme/web', ?, 'queued')`,
+        `list-bulk-${i}`,
+        new Date(base + 40_000 + i * 1000).toISOString(),
+      );
+    }
+    assert.equal((await list('?limit=2')).body.items.length, 2);
+    assert.equal((await list('?limit=2')).body.items[0].deliveryId, 'list-bulk-104');
+    assert.equal((await list('?limit=0')).body.items.length, 1, 'limit clamps up to 1');
+    assert.equal((await list('?limit=-5')).body.items.length, 1, 'negative limit clamps up to 1');
+    assert.equal((await list('?limit=9999')).body.items.length, 100, 'limit clamps down to 100');
+    assert.equal((await list('?limit=abc')).body.items.length, 25, 'invalid limit defaults to 25');
+    assert.equal((await list()).body.items.length, 25, 'default limit is 25');
+    assert.equal(db.listWebhookDeliveries(1000).length, 100, 'db helper caps at 100');
+  });
+
   await t.test('edited pull_request webhooks re-scan only content edits and respect githubAutoScan', async () => {
     const secret = 'integration-webhook-secret';
     const originalFetch = globalThis.fetch;
