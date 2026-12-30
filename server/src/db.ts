@@ -1196,8 +1196,12 @@ class CyberShieldDb {
     );
   }
 
-  listActivity(limit = 30): ActivityEvent[] {
-    return this.all<Row>('SELECT * FROM activity ORDER BY created_at DESC LIMIT ?', limit).map((row) => {
+  listActivity(limit = 30, offset = 0): ActivityEvent[] {
+    return this.all<Row>(
+      'SELECT * FROM activity ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?',
+      limit,
+      Math.max(0, offset),
+    ).map((row) => {
       let meta: Record<string, unknown> | null = null;
       if (row.meta_json) {
         try {

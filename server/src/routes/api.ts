@@ -125,8 +125,10 @@ apiRouter.get(
 apiRouter.get(
   '/activity',
   h((req, res) => {
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 30));
-    res.json({ items: db.listActivity(limit) });
+    const limit = Math.min(200, Math.max(1, Math.floor(Number(req.query.limit)) || 30));
+    const offsetRaw = Number(req.query.offset);
+    const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+    res.json({ items: db.listActivity(limit, offset) });
   }),
 );
 
