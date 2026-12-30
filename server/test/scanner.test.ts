@@ -371,3 +371,117 @@ test('CS2012 is scoped to the pull request diff', () => {
   assert.equal(nosqlFindings(lines, [7]).length, 0);
   assert.equal(nosqlFindings(lines, [2]).length, 1);
 });
+
+test('tracks taint across multi-line assignments', () => {
+  const findings = scanFile({
+    path: 'src/multiline.ts',
+    content: [
+      'export async function search(req, db) {',
+      '  const filter =',
+      '    "SELECT * FROM users WHERE name = \'" +',
+      '    req.query.name +',
+      '    "\'";',
+      '  const query =',
+      '    filter;',
+      '  return db.query(query);',
+      '}',
+    ].join('\n'),
+    changedLines: [3],
+  });
+
+  const sqli = findings.find((f) => f.rule.id === 'CS2001');
+  assert.ok(sqli, 'expected CS2001 finding');
+  assert.equal(sqli.taint, 'confirmed');
+});
+
+test('tracks taint through multi-line RHS where source is on a later line', () => {
+  const findings = scanFile({
+    path: 'src/multiline-var.ts',
+    content: [
+      'export async function run(req, db) {',
+      '  const userId =',
+      '    req.query.id;',
+      '  const stmt = "SELECT * FROM accounts WHERE id = " + userId;',
+      '  return db.query(stmt);',
+      '}',
+    ].join('\n'),
+    changedLines: [4],
+  });
+
+  const sqli = findings.find((f) => f.rule.id === 'CS2001');
+  assert.ok(sqli, 'expected CS2001 finding');
+  assert.equal(sqli.taint, 'confirmed');
+});
+
+test('propagates taint through helper function parameters', () => {
+  const findings = scanFile({
+    path: 'src/helper.ts',
+    content: [
+      'function runLookup(db, userId: string) {',
+      '  return db.query("SELECT * FROM users WHERE id = \'" + userId + "\'");',
+      '}',
+      'export function handler(req, db) {',
+      '  return runLookup(db, req.query.id);',
+      '}',
+    ].join('\n'),
+    changedLines: [2],
+  });
+
+  const sqli = findings.find((f) => f.rule.id === 'CS2001');
+  assert.ok(sqli, 'expected CS2001 finding');
+  assert.equal(sqli.taint, 'confirmed');
+});
+
+test('propagates taint across arrow-function helpers and rejects safe literal calls', () => {
+  const taintedArrow = scanFile({
+    path: 'src/arrow.ts',
+    content: [
+      'const execQuery = async (db, target: string) => {',
+      '  return db.query(`DELETE FROM items WHERE name = ${target}`);',
+      '};',
+      'export async function handle(req, db) {',
+      '  const item = req.body.name;',
+      '  return execQuery(db, item);',
+      '}',
+    ].join('\n'),
+    changedLines: [2],
+  });
+  const arrowFinding = taintedArrow.find((f) => f.rule.id === 'CS2001');
+  assert.ok(arrowFinding, 'expected CS2001 finding');
+  assert.equal(arrowFinding.taint, 'confirmed');
+
+  const safeCall = scanFile({
+    path: 'src/safe-call.ts',
+    content: [
+      'function runLookup(db, tableName: string) {',
+      '  return db.query("SELECT * FROM " + tableName);',
+      '}',
+      'export function handler(db) {',
+      "  return runLookup(db, 'public_stats');",
+      '}',
+    ].join('\n'),
+    changedLines: [2],
+  });
+  const safeFinding = safeCall.find((f) => f.rule.id === 'CS2001');
+  assert.ok(safeFinding, 'expected CS2001 finding');
+  assert.notEqual(safeFinding.taint, 'confirmed');
+});
+
+test('tracks leading-operator multi-line concatenation', () => {
+  const findings = scanFile({
+    path: 'src/leading-plus.ts',
+    content: [
+      'export async function list(req, db) {',
+      '  const sql = "SELECT * FROM logs WHERE level = \'"',
+      '    + req.query.level',
+      '    + "\'";',
+      '  return db.query(sql);',
+      '}',
+    ].join('\n'),
+    changedLines: [2],
+  });
+
+  const sqli = findings.find((f) => f.rule.id === 'CS2001');
+  assert.ok(sqli, 'expected CS2001 finding');
+  assert.equal(sqli.taint, 'confirmed');
+});
