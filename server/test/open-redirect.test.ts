@@ -20,7 +20,7 @@ test('CS2013 is registered with complete metadata', () => {
   assert.equal(rule.cwe, 'CWE-601');
   assert.match(rule.owasp ?? '', /A01:2021/);
   assert.ok(rule.remediation.length > 0);
-  assert.ok(rule.references.length > 0);
+  assert.ok(rule.references && rule.references.length > 0);
   assert.ok(rule.fixExample && rule.fixExample.length > 0);
   assert.ok(rule.exploitTemplate && rule.exploitTemplate.length > 0);
 });
