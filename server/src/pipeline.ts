@@ -117,7 +117,7 @@ async function buildGitHubFiles(
   maxFiles: number,
 ): Promise<FileScanInput[]> {
   const { owner, repo } = splitRepo(fullName);
-  const ghFiles = await client.getPullFiles(owner, repo, prNumber);
+  const ghFiles = await client.getPullFiles(owner, repo, prNumber, maxFiles);
   const out: FileScanInput[] = [];
   for (const f of ghFiles.slice(0, maxFiles)) {
     if (f.status === 'removed') continue;

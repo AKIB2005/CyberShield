@@ -127,16 +127,24 @@ export class GitHubClient {
     return this.request(`/repos/${owner}/${repo}/pulls/${number}`);
   }
 
-  async getPullFiles(owner: string, repo: string, number: number): Promise<GhPullFile[]> {
+  async getPullFiles(
+    owner: string,
+    repo: string,
+    number: number,
+    maxFiles = 300,
+  ): Promise<GhPullFile[]> {
+    const cap = Math.min(3000, Math.max(0, Math.floor(Number.isFinite(maxFiles) ? maxFiles : 300)));
+    if (cap === 0) return [];
+    const maxPages = Math.ceil(cap / 100);
     const files: GhPullFile[] = [];
-    for (let page = 1; page <= 3; page++) {
+    for (let page = 1; page <= maxPages; page++) {
       const batch = await this.request<GhPullFile[]>(
         `/repos/${owner}/${repo}/pulls/${number}/files?per_page=100&page=${page}`,
       );
       files.push(...batch);
-      if (batch.length < 100) break;
+      if (batch.length < 100 || files.length >= cap) break;
     }
-    return files;
+    return files.slice(0, cap);
   }
 
   /** Fetch full file content at a ref; returns null when unavailable. */
