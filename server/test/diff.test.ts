@@ -111,3 +111,27 @@ test('groupDiffLines keeps context around changes and collapses the gap', () => 
   assert.equal(groups[2].kind, 'lines');
   if (groups[2].kind === 'lines') assert.equal(groups[2].lines.at(-1)?.text, 'line 20');
 });
+
+test('numbers deleted lines from oldStart in a deletion-only hunk', () => {
+  const parsed = parseUnifiedDiff(`diff --git a/src/gone.ts b/src/gone.ts
+deleted file mode 100644
+--- a/src/gone.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-export const a = 1;
+-export const b = 2;
+-export const c = 3;
+`);
+
+  const [file] = parsed.files;
+  assert.equal(file.status, 'deleted');
+  assert.equal(file.deletions, 3);
+  assert.deepEqual(
+    file.hunks[0].lines.map((line) => [line.type, line.newNum, line.oldNum]),
+    [
+      ['del', null, 1],
+      ['del', null, 2],
+      ['del', null, 3],
+    ],
+  );
+});
