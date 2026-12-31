@@ -13,6 +13,20 @@ export const webhookRouter: Router = Router();
 
 const SCAN_ACTIONS = new Set(['opened', 'synchronize', 'reopened', 'ready_for_review']);
 
+/**
+ * Recent webhook deliveries for the Settings panel, newest first.
+ * Returns delivery metadata only — never headers, signatures or payloads.
+ * `limit` defaults to 25 and is clamped to 1–100.
+ */
+webhookRouter.get('/deliveries', (req, res) => {
+  const raw = req.query.limit;
+  const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
+  const limit = Number.isFinite(parsed)
+    ? Math.min(100, Math.max(1, Math.floor(parsed)))
+    : 25;
+  res.json({ items: db.listWebhookDeliveries(limit) });
+});
+
 webhookRouter.post('/github', raw({ type: '*/*' }), (req, res) => {
   const settings = db.getSettings();
   const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
