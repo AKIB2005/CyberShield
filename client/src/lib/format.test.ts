@@ -35,6 +35,16 @@ describe('timeAgo', () => {
     const oldIso = new Date(now.getTime() - 45 * 86400_000).toISOString();
     expect(timeAgo(oldIso)).toBe(formatDate(oldIso));
   });
+
+  it('floors unit values so labels never show 60m, 24h, or 30d ago', () => {
+    vi.useFakeTimers();
+    const now = new Date('2026-06-15T12:00:00.000Z');
+    vi.setSystemTime(now);
+
+    expect(timeAgo(new Date(now.getTime() - (59 * 60 + 40) * 1000).toISOString())).toBe('59m ago');
+    expect(timeAgo(new Date(now.getTime() - (23 * 3600 + 50 * 60) * 1000).toISOString())).toBe('23h ago');
+    expect(timeAgo(new Date(now.getTime() - (29 * 86400 + 20 * 3600) * 1000).toISOString())).toBe('29d ago');
+  });
 });
 
 describe('formatDuration', () => {
