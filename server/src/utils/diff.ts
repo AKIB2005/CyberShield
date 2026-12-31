@@ -160,7 +160,7 @@ function newLineNumber(hunk: DiffHunk): number {
 }
 function oldLineNumber(hunk: DiffHunk): number {
   const emitted = hunk.lines.filter((l) => l.oldNum !== null).length;
-  return hunk.newStart === 0 ? 0 : hunk.oldStart + emitted;
+  return hunk.oldStart + emitted;
 }
 function bumpNew(_hunk: DiffHunk): void {
   /* numbering derived from emitted counts — no state needed */
