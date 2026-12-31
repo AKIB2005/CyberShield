@@ -294,7 +294,7 @@ function analyzeTaint(lines: string[], windowText: string, taintedIds: Set<strin
   if (direct && DIRECT_SOURCE.test(windowText)) {
     return { state: 'confirmed', source: direct[1] };
   }
-  const idents = windowText.match(/\b[A-Za-z_$][\w$]*\b/g) ?? [];
+  const idents = windowText.match(/[A-Za-z_$][\w$]*/g) ?? [];
   for (const id of idents) {
     if (taintedIds.has(id)) return { state: 'confirmed', source: id };
   }
