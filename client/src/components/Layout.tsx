@@ -20,6 +20,7 @@ import { api } from '../lib/api';
 import { useApi, useDebouncedValue, useFocusTrap } from '../lib/hooks';
 import { riskHex, riskLabel } from '../lib/format';
 import { GradeBadge } from './ui';
+import { ErrorBoundary } from './ErrorBoundary';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -442,7 +443,9 @@ export function Layout() {
           tabIndex={-1}
           className="mx-auto w-full max-w-[1440px] px-4 py-6 focus:outline-none sm:px-6 lg:px-8 lg:py-8"
         >
-          <Outlet />
+          <ErrorBoundary key={location.pathname}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
 
         <footer className="mx-auto flex w-full max-w-[1440px] flex-col items-center justify-between gap-2 border-t border-white/[0.05] px-4 py-5 text-[10px] text-slate-600 sm:flex-row sm:px-6 lg:px-8">
